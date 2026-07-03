@@ -1,0 +1,49 @@
+"""API 응답 스키마 (Pydantic).
+
+프론트 계약(snake_case)에 맞춘 응답 모델.
+"""
+
+from pydantic import BaseModel
+
+
+class GradePriceOut(BaseModel):
+    grade: str  # VIP | R | S
+    price: int
+
+
+class ScheduleOut(BaseModel):
+    id: int
+    date: str  # "2026-07-10"
+    time: str  # "19:00"
+
+
+class ConcertListItem(BaseModel):
+    id: int
+    title: str
+    artist: str
+    poster_url: str
+    venue: str
+    open_at: str      # ISO 8601 UTC
+    server_now: str   # 응답 시점 서버 UTC (클라 시계 보정용)
+    status: str       # UPCOMING | LIVE | CLOSED
+
+
+class ConcertDetail(ConcertListItem):
+    grades: list[GradePriceOut]
+    schedules: list[ScheduleOut]
+
+
+class SeatOut(BaseModel):
+    id: int
+    label: str    # "A12"
+    grade: str    # VIP | R | S
+    price: int
+    section: str
+    status: str   # AVAILABLE | HELD | SOLD
+
+
+class SeatsResponse(BaseModel):
+    schedule_id: int
+    server_now: str
+    columns: int          # 그리드 열 수 (프론트 CSS 그리드용)
+    seats: list[SeatOut]

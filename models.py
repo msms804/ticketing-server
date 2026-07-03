@@ -1,0 +1,42 @@
+from sqlalchemy import Column, Integer, String, DateTime, ForeignKey
+from sqlalchemy.orm import relationship
+from database import Base
+
+
+class Concert(Base):
+    __tablename__ = "concerts"
+    id = Column(Integer, primary_key=True, index=True)
+    title = Column(String, nullable=False)
+    artist = Column(String, nullable=False)
+    poster_url = Column(String, default="")
+    venue = Column(String, default="")
+    open_at = Column(DateTime, nullable=False)   # 예매 오픈 시각 (naive UTC)
+    seat_columns = Column(Integer, default=10)   # 좌석맵 열 수 (프론트 CSS 그리드용)
+    schedules = relationship("Schedule", back_populates="concert", cascade="all, delete-orphan")
+
+
+class Schedule(Base):
+    __tablename__ = "schedules"
+    id = Column(Integer, primary_key=True, index=True)
+    concert_id = Column(Integer, ForeignKey("concerts.id"))
+    date = Column(String, nullable=False)   # "2026-07-10"
+    time = Column(String, nullable=False)   # "19:00"
+    concert = relationship("Concert", back_populates="schedules")
+    seats = relationship("Seat", back_populates="schedule", cascade="all, delete-orphan")
+
+
+class Seat(Base):
+    __tablename__ = "seats"
+    id = Column(Integer, primary_key=True, index=True)
+    schedule_id = Column(Integer, ForeignKey("schedules.id"))
+    label = Column(String, nullable=False)   # "A12"
+    grade = Column(String, nullable=False)   # VIP / R / S
+    price = Column(Integer, nullable=False)
+    section = Column(String, default="FLOOR")
+    status = Column(String, default="AVAILABLE")  # AVAILABLE / HELD / SOLD
+    schedule = relationship("Schedule", back_populates="seats")
+
+    # NOTE(다음 세션): 선점(hold) 구현 시 아래 추가 예정
+    #   held_by (String, nullable)         — 선점한 유저
+    #   hold_expires_at (DateTime, nullable) — 세션 타이머 만료 시각
+    # User / Order 모델도 인증·주문 단계에서 추가
