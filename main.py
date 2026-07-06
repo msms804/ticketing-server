@@ -80,6 +80,10 @@ def list_concerts(db: Session = Depends(get_db)) -> list[ConcertListItem]:
             open_at=iso(c.open_at),
             server_now=now_iso,
             status=concert_status(c.open_at, now),
+            schedules=[
+                ScheduleOut(id=s.id, date=s.date, time=s.time)
+                for s in sorted(c.schedules, key=lambda s: s.id)
+            ],
         )
         for c in concerts
     ]

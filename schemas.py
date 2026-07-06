@@ -26,11 +26,11 @@ class ConcertListItem(BaseModel):
     open_at: str      # ISO 8601 UTC
     server_now: str   # 응답 시점 서버 UTC (클라 시계 보정용)
     status: str       # UPCOMING | LIVE | CLOSED
+    schedules: list[ScheduleOut]   # 카드 진행기간 표시용
 
 
 class ConcertDetail(ConcertListItem):
     grades: list[GradePriceOut]
-    schedules: list[ScheduleOut]
 
 
 class SeatOut(BaseModel):
