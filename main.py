@@ -1,10 +1,13 @@
+import asyncio
 from datetime import datetime
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
-from database import Base, engine, get_db, iso, utcnow
+from database import Base, SessionLocal, engine, get_db, iso, utcnow
+from events import bus, sse_format
 import models
 from schemas import (
     ConcertDetail,
@@ -15,6 +18,10 @@ from schemas import (
     SeatsResponse,
 )
 from seatmap import GRADES
+
+# SSE 스트림 튜닝값
+SSE_POLL_SECONDS = 1.0     # 큐 폴링 간격 (open_live 반응성)
+SSE_KEEPALIVE_SECONDS = 30  # keepalive 코멘트 주기
 
 # dev: 앱 시작 시 테이블 자동 생성 (시드는 seed.py에서 별도 실행)
 Base.metadata.create_all(bind=engine)
@@ -165,4 +172,92 @@ def get_schedule_seats(schedule_id: int, db: Session = Depends(get_db)) -> Seats
             )
             for s in seats
         ],
+    )
+
+
+def _seat_snapshot(schedule_id: int) -> tuple[list[dict], datetime]:
+    """SSE 연결 시점의 좌석 스냅샷과 오픈 시각을 짧게 읽어 반환한다.
+
+    요청 스코프 세션(get_db)을 오래 붙잡지 않도록 전용 세션을 열고 바로 닫는다.
+    스트리밍 중에는 DB를 건드리지 않는다.
+
+    Args:
+        schedule_id: 조회할 회차 PK.
+
+    Returns:
+        (seats, open_at) 튜플. seats는 {id, status} dict 리스트,
+        open_at은 콘서트 오픈 시각(naive UTC).
+
+    Raises:
+        HTTPException: 회차가 없으면 404.
+    """
+    db = SessionLocal()
+    try:
+        schedule = (
+            db.query(models.Schedule).filter(models.Schedule.id == schedule_id).first()
+        )
+        if schedule is None:
+            raise HTTPException(status_code=404, detail="Schedule not found")
+        open_at = schedule.concert.open_at
+        seats = [
+            {"id": s.id, "status": s.status}
+            for s in db.query(models.Seat)
+            .filter(models.Seat.schedule_id == schedule_id)
+            .order_by(models.Seat.id)
+            .all()
+        ]
+        return seats, open_at
+    finally:
+        db.close()
+
+
+@app.get("/events/schedule/{schedule_id}")
+async def stream_schedule_events(schedule_id: int) -> StreamingResponse:
+    """회차 좌석 상태를 SSE로 스트리밍한다.
+
+    연결 즉시 전체 좌석 스냅샷(seat_snapshot)을 1회 보내고, 이후 좌석 변경분
+    (seat_update)을 증분 전송한다. 서버시각이 open_at을 넘으면 open_live를
+    1회 통보하고, 주기적으로 keepalive 코멘트를 보낸다.
+
+    Args:
+        schedule_id: 구독할 회차 PK.
+
+    Returns:
+        text/event-stream 응답.
+
+    Raises:
+        HTTPException: 회차가 없으면 404.
+    """
+    snapshot, open_at = _seat_snapshot(schedule_id)
+
+    async def event_stream():
+        """구독 큐를 폴링하며 SSE 프레임을 순차 산출한다.
+
+        Returns:
+            SSE 프레임 문자열을 내는 비동기 제너레이터.
+        """
+        queue = bus.subscribe(schedule_id)
+        open_live_sent = False
+        last_keepalive = utcnow()
+        try:
+            yield sse_format({"type": "seat_snapshot", "seats": snapshot})
+            while True:
+                now = utcnow()
+                if not open_live_sent and now >= open_at:
+                    open_live_sent = True
+                    yield sse_format({"type": "open_live"})
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=SSE_POLL_SECONDS)
+                    yield sse_format(event)
+                except asyncio.TimeoutError:
+                    if (utcnow() - last_keepalive).total_seconds() >= SSE_KEEPALIVE_SECONDS:
+                        last_keepalive = utcnow()
+                        yield ": keepalive\n\n"
+        finally:
+            bus.unsubscribe(schedule_id, queue)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
