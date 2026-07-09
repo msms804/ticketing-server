@@ -47,3 +47,25 @@ class SeatsResponse(BaseModel):
     server_now: str
     columns: int          # 그리드 열 수 (프론트 CSS 그리드용)
     seats: list[SeatOut]
+
+
+# --- 인증 ---
+
+class SignupRequest(BaseModel):
+    email: str
+    password: str
+
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+class UserOut(BaseModel):
+    id: int
+    email: str
+
+
+class TokenResponse(BaseModel):
+    token: str
+    user: UserOut

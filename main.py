@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
+from auth import create_access_token, hash_password, verify_password
 from database import Base, SessionLocal, engine, get_db, iso, utcnow
 from events import bus, sse_format
 import models
@@ -13,9 +14,13 @@ from schemas import (
     ConcertDetail,
     ConcertListItem,
     GradePriceOut,
+    LoginRequest,
     ScheduleOut,
     SeatOut,
     SeatsResponse,
+    SignupRequest,
+    TokenResponse,
+    UserOut,
 )
 from seatmap import GRADES
 
@@ -62,6 +67,55 @@ def health() -> dict:
         {"status": "ok"} 형태의 dict.
     """
     return {"status": "ok"}
+
+
+@app.post("/auth/signup", response_model=TokenResponse)
+def signup(body: SignupRequest, db: Session = Depends(get_db)) -> TokenResponse:
+    """이메일/비밀번호로 회원가입하고 JWT를 발급한다.
+
+    Args:
+        body: 가입 요청. email과 password를 가진다.
+        db: 요청 스코프 DB 세션(의존성 주입).
+
+    Returns:
+        발급된 토큰과 유저 정보.
+
+    Raises:
+        HTTPException: 이미 가입된 이메일이면 409.
+    """
+    exists = db.query(models.User).filter(models.User.email == body.email).first()
+    if exists is not None:
+        raise HTTPException(status_code=409, detail="Email already registered")
+
+    user = models.User(email=body.email, password_hash=hash_password(body.password))
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+
+    token = create_access_token(user.id)
+    return TokenResponse(token=token, user=UserOut(id=user.id, email=user.email))
+
+
+@app.post("/auth/login", response_model=TokenResponse)
+def login(body: LoginRequest, db: Session = Depends(get_db)) -> TokenResponse:
+    """이메일/비밀번호로 로그인하고 JWT를 발급한다.
+
+    Args:
+        body: 로그인 요청. email과 password를 가진다.
+        db: 요청 스코프 DB 세션(의존성 주입).
+
+    Returns:
+        발급된 토큰과 유저 정보.
+
+    Raises:
+        HTTPException: 이메일이 없거나 비밀번호가 틀리면 401.
+    """
+    user = db.query(models.User).filter(models.User.email == body.email).first()
+    if user is None or not verify_password(body.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+
+    token = create_access_token(user.id)
+    return TokenResponse(token=token, user=UserOut(id=user.id, email=user.email))
 
 
 @app.get("/concerts", response_model=list[ConcertListItem])
