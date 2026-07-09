@@ -1,6 +1,14 @@
 from sqlalchemy import Column, Integer, String, DateTime, ForeignKey
 from sqlalchemy.orm import relationship
-from database import Base
+from database import Base, utcnow
+
+
+class User(Base):
+    __tablename__ = "users"
+    id = Column(Integer, primary_key=True, index=True)
+    email = Column(String, unique=True, index=True, nullable=False)
+    password_hash = Column(String, nullable=False)   # bcrypt 해시 (평문 저장 금지)
+    created_at = Column(DateTime, default=utcnow)
 
 
 class Concert(Base):
