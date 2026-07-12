@@ -42,9 +42,8 @@ class Seat(Base):
     price = Column(Integer, nullable=False)
     section = Column(String, default="FLOOR")
     status = Column(String, default="AVAILABLE")  # AVAILABLE / HELD / SOLD
+    held_by = Column(Integer, nullable=True)              # 선점한 유저 id (없으면 NULL)
+    hold_expires_at = Column(DateTime, nullable=True)     # 세션 타이머 만료 시각 (naive UTC)
     schedule = relationship("Schedule", back_populates="seats")
 
-    # NOTE(다음 세션): 선점(hold) 구현 시 아래 추가 예정
-    #   held_by (String, nullable)         — 선점한 유저
-    #   hold_expires_at (DateTime, nullable) — 세션 타이머 만료 시각
-    # User / Order 모델도 인증·주문 단계에서 추가
+    # NOTE(주문 단계): Order 모델 추가 예정
