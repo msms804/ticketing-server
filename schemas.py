@@ -69,3 +69,16 @@ class UserOut(BaseModel):
 class TokenResponse(BaseModel):
     token: str
     user: UserOut
+
+
+# --- 선점(hold) ---
+
+class HoldRequest(BaseModel):
+    seat_id: int
+
+
+class HoldResponse(BaseModel):
+    hold_id: int      # = seat_id (1인 1좌석이라 좌석당 hold 1개)
+    seat_id: int
+    expires_at: str   # ISO 8601 UTC (세션 타이머 만료 시각)
+    server_now: str

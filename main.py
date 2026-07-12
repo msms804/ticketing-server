@@ -1,19 +1,22 @@
 import asyncio
 from datetime import datetime
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
-from auth import create_access_token, hash_password, verify_password
+from auth import create_access_token, get_current_user, hash_password, verify_password
 from database import Base, SessionLocal, engine, get_db, iso, utcnow
-from events import bus, sse_format
+from events import broadcast_seat_update, bus, sse_format
+from holds import acquire_hold, effective_status, release_hold
 import models
 from schemas import (
     ConcertDetail,
     ConcertListItem,
     GradePriceOut,
+    HoldRequest,
+    HoldResponse,
     LoginRequest,
     ScheduleOut,
     SeatOut,
@@ -205,6 +208,7 @@ def get_schedule_seats(schedule_id: int, db: Session = Depends(get_db)) -> Seats
     if schedule is None:
         raise HTTPException(status_code=404, detail="Schedule not found")
 
+    now = utcnow()
     seats = (
         db.query(models.Seat)
         .filter(models.Seat.schedule_id == schedule_id)
@@ -213,7 +217,7 @@ def get_schedule_seats(schedule_id: int, db: Session = Depends(get_db)) -> Seats
     )
     return SeatsResponse(
         schedule_id=schedule.id,
-        server_now=iso(utcnow()),
+        server_now=iso(now),
         columns=schedule.concert.seat_columns,
         seats=[
             SeatOut(
@@ -222,11 +226,72 @@ def get_schedule_seats(schedule_id: int, db: Session = Depends(get_db)) -> Seats
                 grade=s.grade,
                 price=s.price,
                 section=s.section,
-                status=s.status,
+                status=effective_status(s.status, s.hold_expires_at, now),
             )
             for s in seats
         ],
     )
+
+
+@app.post("/schedules/{schedule_id}/holds", response_model=HoldResponse)
+def create_hold(
+    schedule_id: int,
+    body: HoldRequest,
+    user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> HoldResponse:
+    """좌석을 선점한다. 원자적 UPDATE로 oversell을 방지한다.
+
+    성공 시 좌석을 HELD로 바꾸고 SSE로 전파한다. 전역 1인 1좌석이라 유저의
+    이전 유효 좌석은 자동 해제되며 그 좌석도 함께 전파된다.
+
+    Args:
+        schedule_id: 좌석이 속한 회차 PK.
+        body: 선점 요청. seat_id를 가진다.
+        user: 인증된 유저(의존성).
+        db: 요청 스코프 DB 세션(의존성 주입).
+
+    Returns:
+        발급된 hold 정보(hold_id=seat_id, seat_id, expires_at, server_now).
+
+    Raises:
+        HTTPException: 좌석이 없으면 404, 이미 점유면 409, 미인증이면 401.
+    """
+    result = acquire_hold(db, user.id, schedule_id, body.seat_id)
+
+    for released_seat_id, released_schedule_id in result["released"]:
+        broadcast_seat_update(released_schedule_id, released_seat_id, "AVAILABLE")
+    if result["broadcast_target"]:
+        broadcast_seat_update(result["schedule_id"], body.seat_id, "HELD")
+
+    return HoldResponse(
+        hold_id=body.seat_id,
+        seat_id=body.seat_id,
+        expires_at=iso(result["expires_at"]),
+        server_now=iso(utcnow()),
+    )
+
+
+@app.delete("/holds/{hold_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_hold(
+    hold_id: int,
+    user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    """선점을 해제한다. 본인이 잡은 HELD 좌석만 AVAILABLE로 되돌린다. 멱등.
+
+    Args:
+        hold_id: 해제할 hold PK(= seat_id).
+        user: 인증된 유저(의존성).
+        db: 요청 스코프 DB 세션(의존성 주입).
+
+    Returns:
+        204 No Content 응답. 실제 해제 시 SSE로 좌석 복귀를 전파한다.
+    """
+    released, schedule_id = release_hold(db, user.id, hold_id)
+    if released:
+        broadcast_seat_update(schedule_id, hold_id, "AVAILABLE")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 def _seat_snapshot(schedule_id: int) -> tuple[list[dict], datetime]:
@@ -253,8 +318,9 @@ def _seat_snapshot(schedule_id: int) -> tuple[list[dict], datetime]:
         if schedule is None:
             raise HTTPException(status_code=404, detail="Schedule not found")
         open_at = schedule.concert.open_at
+        now = utcnow()
         seats = [
-            {"id": s.id, "status": s.status}
+            {"id": s.id, "status": effective_status(s.status, s.hold_expires_at, now)}
             for s in db.query(models.Seat)
             .filter(models.Seat.schedule_id == schedule_id)
             .order_by(models.Seat.id)
