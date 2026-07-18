@@ -82,3 +82,56 @@ class HoldResponse(BaseModel):
     seat_id: int
     expires_at: str   # ISO 8601 UTC (세션 타이머 만료 시각)
     server_now: str
+
+
+# --- 주문/결제 ---
+
+class PaymentInfo(BaseModel):
+    provider: str            # "mock" (추후 "portone")
+    token: str | None = None
+
+
+class OrderRequest(BaseModel):
+    hold_id: int
+    payment: PaymentInfo
+
+
+class OrderSeatOut(BaseModel):
+    id: int
+    label: str
+    grade: str
+    price: int
+    section: str
+
+
+class OrderResponse(BaseModel):
+    order_id: int
+    seat: OrderSeatOut
+    status: str       # "PAID"
+    paid_at: str      # ISO 8601 UTC
+
+
+# 마이페이지/영수증용 상세 (api.md 계약 모양)
+
+class MyOrderConcert(BaseModel):
+    title: str
+    poster_url: str
+
+
+class MyOrderSchedule(BaseModel):
+    date: str
+    time: str
+
+
+class MyOrderSeat(BaseModel):
+    label: str
+    grade: str
+
+
+class MyOrderItem(BaseModel):
+    order_id: int
+    concert: MyOrderConcert
+    schedule: MyOrderSchedule
+    seat: MyOrderSeat
+    venue: str
+    paid_at: str      # ISO 8601 UTC

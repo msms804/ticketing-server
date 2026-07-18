@@ -1,7 +1,7 @@
 import asyncio
 from datetime import datetime
 
-from fastapi import Depends, FastAPI, HTTPException, Response, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
@@ -11,6 +11,7 @@ from database import Base, SessionLocal, engine, get_db, iso, utcnow
 from events import broadcast_seat_update, bus, sse_format
 from holds import acquire_hold, effective_status, release_hold
 import models
+from orders import create_order
 from schemas import (
     ConcertDetail,
     ConcertListItem,
@@ -18,6 +19,13 @@ from schemas import (
     HoldRequest,
     HoldResponse,
     LoginRequest,
+    MyOrderConcert,
+    MyOrderItem,
+    MyOrderSchedule,
+    MyOrderSeat,
+    OrderRequest,
+    OrderResponse,
+    OrderSeatOut,
     ScheduleOut,
     SeatOut,
     SeatsResponse,
@@ -292,6 +300,122 @@ def delete_hold(
     if released:
         broadcast_seat_update(schedule_id, hold_id, "AVAILABLE")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.post("/orders", response_model=OrderResponse)
+def create_order_endpoint(
+    body: OrderRequest,
+    idempotency_key: str = Header(None, alias="Idempotency-Key"),
+    user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> OrderResponse:
+    """선점한 좌석을 결제 확정한다. 멱등키로 중복 결제를 방지한다.
+
+    Args:
+        body: 주문 요청. hold_id와 payment를 가진다.
+        idempotency_key: 헤더 Idempotency-Key(중복 결제 방지).
+        user: 인증된 유저(의존성).
+        db: 요청 스코프 DB 세션(의존성 주입).
+
+    Returns:
+        확정된 주문 정보(order_id, seat, status, paid_at).
+
+    Raises:
+        HTTPException: 멱등키 헤더가 없으면 400, 좌석이 없으면 404,
+            결제 검증 실패면 402, 선점 만료/본인 것 아니면 409.
+    """
+    if not idempotency_key:
+        raise HTTPException(status_code=400, detail="Idempotency-Key header required")
+
+    order, seat, newly_created = create_order(
+        db, user.id, body.hold_id, body.payment.model_dump(), idempotency_key
+    )
+    if newly_created:
+        broadcast_seat_update(order.schedule_id, seat.id, "SOLD")
+
+    return OrderResponse(
+        order_id=order.id,
+        seat=OrderSeatOut(
+            id=seat.id,
+            label=seat.label,
+            grade=seat.grade,
+            price=seat.price,
+            section=seat.section,
+        ),
+        status=order.status,
+        paid_at=iso(order.paid_at),
+    )
+
+
+def _build_my_order(db: Session, order: models.Order) -> MyOrderItem:
+    """주문 하나를 마이페이지/영수증 모양으로 조립한다(콘서트/회차/좌석 조인).
+
+    Args:
+        db: DB 세션.
+        order: 조립할 Order.
+
+    Returns:
+        콘서트/회차/좌석/공연장 정보가 담긴 MyOrderItem.
+    """
+    seat = db.get(models.Seat, order.seat_id)
+    schedule = db.get(models.Schedule, order.schedule_id)
+    concert = schedule.concert
+    return MyOrderItem(
+        order_id=order.id,
+        concert=MyOrderConcert(title=concert.title, poster_url=concert.poster_url),
+        schedule=MyOrderSchedule(date=schedule.date, time=schedule.time),
+        seat=MyOrderSeat(label=seat.label, grade=seat.grade),
+        venue=concert.venue,
+        paid_at=iso(order.paid_at),
+    )
+
+
+@app.get("/orders/{order_id}", response_model=MyOrderItem)
+def get_order(
+    order_id: int,
+    user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> MyOrderItem:
+    """주문 단건 상세를 반환한다. 본인 주문만 조회 가능하다.
+
+    Args:
+        order_id: 조회할 주문 PK.
+        user: 인증된 유저(의존성).
+        db: 요청 스코프 DB 세션(의존성 주입).
+
+    Returns:
+        주문 상세(마이페이지/영수증 모양).
+
+    Raises:
+        HTTPException: 주문이 없거나 본인 것이 아니면 404.
+    """
+    order = db.query(models.Order).filter(models.Order.id == order_id).first()
+    if order is None or order.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Order not found")
+    return _build_my_order(db, order)
+
+
+@app.get("/me/orders", response_model=list[MyOrderItem])
+def my_orders(
+    user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[MyOrderItem]:
+    """내 주문 목록을 최신순으로 반환한다.
+
+    Args:
+        user: 인증된 유저(의존성).
+        db: 요청 스코프 DB 세션(의존성 주입).
+
+    Returns:
+        마이페이지 모양의 주문 리스트(최신순).
+    """
+    orders = (
+        db.query(models.Order)
+        .filter(models.Order.user_id == user.id)
+        .order_by(models.Order.id.desc())
+        .all()
+    )
+    return [_build_my_order(db, o) for o in orders]
 
 
 def _seat_snapshot(schedule_id: int) -> tuple[list[dict], datetime]:
