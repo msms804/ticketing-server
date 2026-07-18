@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, DateTime, ForeignKey
+from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, UniqueConstraint
 from sqlalchemy.orm import relationship
 from database import Base, utcnow
 
@@ -46,4 +46,20 @@ class Seat(Base):
     hold_expires_at = Column(DateTime, nullable=True)     # 세션 타이머 만료 시각 (naive UTC)
     schedule = relationship("Schedule", back_populates="seats")
 
-    # NOTE(주문 단계): Order 모델 추가 예정
+
+class Order(Base):
+    __tablename__ = "orders"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    seat_id = Column(Integer, ForeignKey("seats.id"), nullable=False)
+    schedule_id = Column(Integer, ForeignKey("schedules.id"), nullable=False)
+    price = Column(Integer, nullable=False)               # 확정 시점 좌석 가격
+    status = Column(String, default="PAID")               # PAID (주문 상태)
+    paid_at = Column(DateTime, default=utcnow)
+    idempotency_key = Column(String, nullable=False)      # 중복 결제 방지 키
+    created_at = Column(DateTime, default=utcnow)
+
+    # 멱등: 같은 유저의 같은 키는 하나의 주문만 (동시 재요청은 여기서 IntegrityError)
+    __table_args__ = (
+        UniqueConstraint("user_id", "idempotency_key", name="uq_order_user_idem_key"),
+    )
