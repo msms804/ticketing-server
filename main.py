@@ -1,4 +1,5 @@
 import asyncio
+import os
 from datetime import datetime
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Response, status
@@ -44,10 +45,16 @@ Base.metadata.create_all(bind=engine)
 
 app = FastAPI(title="DROPIT API")
 
-# 프론트(Next.js :3000)에서 호출 허용
+# 허용 오리진: 개발 기본은 localhost:3000, 배포는 CORS_ORIGINS 환경변수로 주입
+#   예) CORS_ORIGINS="https://dropit.vercel.app,https://www.dropit.app"
+_cors_origins = [
+    o.strip()
+    for o in os.getenv("CORS_ORIGINS", "http://localhost:3000").split(",")
+    if o.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
+    allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

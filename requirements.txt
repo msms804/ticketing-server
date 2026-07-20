@@ -3,3 +3,4 @@ uvicorn[standard]
 sqlalchemy
 pyjwt
 bcrypt
+psycopg[binary]
