@@ -35,22 +35,18 @@ SCHEDULES = [
 
 
 def seed() -> None:
-    """프론트 mock을 DB에 심는다. 기존 콘서트를 지우고 새로 삽입한다.
+    """프론트 mock을 DB에 심는다. 모든 테이블을 초기화하고 새로 삽입한다.
 
     콘서트 1개 + 회차 2개 + 회차당 100석을 생성하고, open_at을 실행 시점
-    +OPEN_DELAY로 새로 설정한다. 재실행하면 항상 깨끗한 상태로 다시 심는다.
+    +OPEN_DELAY로 새로 설정한다. 재실행하면 모든 테이블을 drop 후 재생성해
+    항상 깨끗한 상태로 다시 심는다(SQLite/Postgres 모두 id·시퀀스 초기화).
     결과 요약을 표준출력에 인쇄한다.
     """
+    # 깨끗한 재시드: 전체 drop 후 재생성. Postgres SERIAL 시퀀스까지 리셋된다.
+    Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:
-        # 재실행 대비: 기존 콘서트 제거 (cascade로 회차·좌석까지 삭제)
-        existing = db.query(Concert).all()
-        if existing:
-            for c in existing:
-                db.delete(c)
-            db.flush()
-
         concert = Concert(open_at=utcnow() + OPEN_DELAY, **CONCERT)
         db.add(concert)
         db.flush()  # concert.id 확보

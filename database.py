@@ -1,13 +1,19 @@
+import os
 from datetime import datetime, timezone
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, declarative_base
 
-# 개발용 SQLite (나중에 Postgres로 스왑 시 이 URL만 교체)
-SQLALCHEMY_DATABASE_URL = "sqlite:///./dropit.db"
+# 개발=SQLite(기본) / 배포=Postgres. DATABASE_URL 환경변수로 전환한다.
+#   예) postgresql+psycopg://user:pass@host:5432/dbname
+DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./dropit.db")
 
+_is_sqlite = DATABASE_URL.startswith("sqlite")
 engine = create_engine(
-    SQLALCHEMY_DATABASE_URL,
-    connect_args={"check_same_thread": False},  # SQLite + FastAPI
+    DATABASE_URL,
+    # check_same_thread는 SQLite 전용. 다른 DB에는 넣지 않는다.
+    connect_args={"check_same_thread": False} if _is_sqlite else {},
+    # Postgres 등은 유휴 커넥션 끊김 대비로 pre_ping 사용.
+    pool_pre_ping=not _is_sqlite,
 )
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
