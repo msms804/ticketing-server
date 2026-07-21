@@ -5,3 +5,4 @@ pyjwt
 bcrypt
 psycopg[binary]
 python-dotenv
+httpx
