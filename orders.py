@@ -15,19 +15,24 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import models
+from config import PAYMENT_MODE, PORTONE_API_SECRET
 from database import utcnow
 
 
 def verify_payment(payment: dict, expected_price: int) -> bool:
-    """결제를 검증한다(결제 게이트웨이 seam).
+    """결제를 검증한다(결제 게이트웨이 seam). fail-closed로 동작한다.
 
-    현재는 mock으로 무조건 성공. 포트원(테스트 모드)을 붙일 때 이 함수 body만
-    교체한다: payment.token으로 포트원 API를 조회해 결제 완료 상태이고 실결제
-    금액이 expected_price와 일치하는지 서버가 직접 확인한다(클라 값 불신).
+    PAYMENT_MODE로 동작이 갈린다:
+    - "mock": 개발/데모용. 무조건 성공(실제 청구 없음).
+    - "portone": payment.token으로 포트원 API를 조회해 결제 완료 상태이고 실결제
+      금액이 expected_price와 일치하는지 서버가 직접 확인한다(클라 값 불신).
 
-    주의(포트원 전환 시): 결제 성공 후 좌석 확정이 실패하면(hold 만료 등)
-    돈만 빠지고 좌석이 없는 상태가 되므로, 확정 실패 시 자동 환불(보상) 로직을
-    함께 도입해야 한다. mock에서는 실제 청구가 없어 무관.
+    설정 누락이 "전부 통과"로 이어지지 않도록, portone 모드인데 시크릿이 없거나
+    알 수 없는 모드면 통과시키지 않고 예외를 던진다(fail-closed).
+
+    주의(포트원 구현 시): 결제 성공 후 좌석 확정이 실패하면(hold 만료 등) 돈만
+    빠지고 좌석이 없는 상태가 되므로, 확정 실패 시 자동 환불(보상) 로직을 함께
+    도입해야 한다.
 
     Args:
         payment: 결제 정보(provider, token 등).
@@ -35,8 +40,21 @@ def verify_payment(payment: dict, expected_price: int) -> bool:
 
     Returns:
         검증 통과면 True, 실패면 False.
+
+    Raises:
+        RuntimeError: portone 모드인데 시크릿이 없거나, 알 수 없는 결제 모드일 때.
     """
-    return True
+    if PAYMENT_MODE == "mock":
+        return True
+
+    if PAYMENT_MODE == "portone":
+        if not PORTONE_API_SECRET:
+            raise RuntimeError("PAYMENT_MODE=portone인데 PORTONE_API_SECRET이 없음")
+        # TODO(포트원 연동): payment["token"]으로 포트원 API 조회 →
+        #   결제 상태 완료 + 금액 == expected_price 확인 후 True/False 반환.
+        raise RuntimeError("portone 결제 검증이 아직 구현되지 않음")
+
+    raise RuntimeError(f"알 수 없는 PAYMENT_MODE: {PAYMENT_MODE!r}")
 
 
 def _find_existing_order(db: Session, user_id: int, idempotency_key: str) -> models.Order | None:

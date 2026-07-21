@@ -13,6 +13,11 @@
 
 from datetime import timedelta
 
+from dotenv import load_dotenv
+
+# .env 로드(예: DATABASE_URL로 Postgres에 시드). 로컬 모듈 import보다 먼저.
+load_dotenv()
+
 from database import Base, SessionLocal, engine, utcnow
 from models import Concert, Schedule, Seat
 from seatmap import COLS, generate_seats

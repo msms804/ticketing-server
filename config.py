@@ -15,3 +15,12 @@ JWT_ALGORITHM = "HS256"
 
 # 액세스 토큰 유효기간(분). 데모용으로 넉넉히 24시간.
 JWT_EXPIRE_MINUTES = 60 * 24
+
+# 결제 모드. "mock"(개발/데모, 무조건 성공) | "portone"(실결제 검증).
+# mock은 반드시 명시적으로 선택해야 한다. 배포는 PAYMENT_MODE=portone 로 둔다.
+# (시크릿 유무로 자동 판단하지 않는다 — 설정 누락이 "전부 통과"로 이어지는 사고 방지)
+PAYMENT_MODE = os.getenv("PAYMENT_MODE", "mock")
+
+# 포트원(PortOne) 결제 검증용 API 시크릿. 서버가 결제 내역을 직접 조회할 때 사용.
+# 절대 코드에 하드코딩하지 않는다. .env(로컬) 또는 systemd Environment(배포)로 주입.
+PORTONE_API_SECRET = os.getenv("PORTONE_API_SECRET", "")
