@@ -87,8 +87,9 @@ class HoldResponse(BaseModel):
 # --- 주문/결제 ---
 
 class PaymentInfo(BaseModel):
-    provider: str            # "mock" (추후 "portone")
-    token: str | None = None
+    provider: str                  # "mock" | "portone"
+    paymentId: str | None = None   # 포트원 결제 식별자 (서버가 이걸로 조회·검증)
+    token: str | None = None       # (레거시, 미사용)
 
 
 class OrderRequest(BaseModel):

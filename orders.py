@@ -10,6 +10,7 @@
 SQLAlchemy로 작성해 SQLite/Postgres 양쪽 이식 가능하다.
 """
 
+import httpx
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -18,24 +19,25 @@ import models
 from config import PAYMENT_MODE, PORTONE_API_SECRET
 from database import utcnow
 
+PORTONE_API = "https://api.portone.io"
+# 포트원 V2 인증 스킴은 Bearer가 아니라 "PortOne {시크릿}".
+_PORTONE_AUTH = {"Authorization": f"PortOne {PORTONE_API_SECRET}"}
+
 
 def verify_payment(payment: dict, expected_price: int) -> bool:
     """결제를 검증한다(결제 게이트웨이 seam). fail-closed로 동작한다.
 
     PAYMENT_MODE로 동작이 갈린다:
     - "mock": 개발/데모용. 무조건 성공(실제 청구 없음).
-    - "portone": payment.token으로 포트원 API를 조회해 결제 완료 상태이고 실결제
-      금액이 expected_price와 일치하는지 서버가 직접 확인한다(클라 값 불신).
+    - "portone": payment.paymentId로 포트원 API를 조회해 결제 상태가 PAID이고
+      실결제 금액이 expected_price와 일치하는지 서버가 직접 확인한다. 클라가 보낸
+      금액은 믿지 않는다(금액 위조 방지 핵심).
 
-    설정 누락이 "전부 통과"로 이어지지 않도록, portone 모드인데 시크릿이 없거나
-    알 수 없는 모드면 통과시키지 않고 예외를 던진다(fail-closed).
-
-    주의(포트원 구현 시): 결제 성공 후 좌석 확정이 실패하면(hold 만료 등) 돈만
-    빠지고 좌석이 없는 상태가 되므로, 확정 실패 시 자동 환불(보상) 로직을 함께
-    도입해야 한다.
+    설정 누락/장애가 "통과"로 이어지지 않도록 fail-closed: portone 모드인데 시크릿이
+    없으면 예외, paymentId 없음/조회 실패/상태·금액 불일치는 모두 False.
 
     Args:
-        payment: 결제 정보(provider, token 등).
+        payment: 결제 정보(provider, paymentId 등).
         expected_price: 서버가 기대하는 결제 금액(좌석 가격).
 
     Returns:
@@ -50,11 +52,51 @@ def verify_payment(payment: dict, expected_price: int) -> bool:
     if PAYMENT_MODE == "portone":
         if not PORTONE_API_SECRET:
             raise RuntimeError("PAYMENT_MODE=portone인데 PORTONE_API_SECRET이 없음")
-        # TODO(포트원 연동): payment["token"]으로 포트원 API 조회 →
-        #   결제 상태 완료 + 금액 == expected_price 확인 후 True/False 반환.
-        raise RuntimeError("portone 결제 검증이 아직 구현되지 않음")
+
+        payment_id = payment.get("paymentId")
+        if not payment_id:
+            return False
+
+        try:
+            resp = httpx.get(
+                f"{PORTONE_API}/payments/{payment_id}",
+                headers=_PORTONE_AUTH,
+                timeout=10,
+            )
+        except httpx.HTTPError:
+            return False  # 네트워크 장애 등도 fail-closed(거부)
+        if resp.status_code != 200:
+            return False
+
+        data = resp.json()
+        # 서버가 조회한 실제 결제 금액 == 좌석 가격 이어야 통과(클라 금액 불신).
+        return (
+            data.get("status") == "PAID"
+            and data.get("amount", {}).get("total") == expected_price
+        )
 
     raise RuntimeError(f"알 수 없는 PAYMENT_MODE: {PAYMENT_MODE!r}")
+
+
+def cancel_payment(payment_id: str, reason: str) -> None:
+    """결제를 취소(환불)한다. 좌석 확정 실패 시 보상용. best-effort.
+
+    환불 호출이 실패해도 예외를 삼킨다(호출부는 어차피 409를 알려야 하므로,
+    환불 실패가 응답 흐름을 막지 않게 한다). mock 모드에서는 호출하지 않는다.
+
+    Args:
+        payment_id: 취소할 포트원 결제 식별자.
+        reason: 취소 사유.
+    """
+    try:
+        httpx.post(
+            f"{PORTONE_API}/payments/{payment_id}/cancel",
+            headers=_PORTONE_AUTH,
+            json={"reason": reason},
+            timeout=10,
+        )
+    except httpx.HTTPError:
+        pass
 
 
 def _find_existing_order(db: Session, user_id: int, idempotency_key: str) -> models.Order | None:
@@ -154,6 +196,11 @@ def create_order(
     )
     if won == 0:
         db.rollback()
+        # 보상: 결제는 성공했는데 좌석 확정 실패 → "돈만 냄 + 좌석 없음" 방지 위해 환불.
+        if PAYMENT_MODE == "portone":
+            payment_id = payment.get("paymentId")
+            if payment_id:
+                cancel_payment(payment_id, "좌석 확정 실패")
         raise HTTPException(status_code=409, detail="Hold expired")
 
     db.commit()
