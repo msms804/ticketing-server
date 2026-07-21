@@ -2,6 +2,12 @@ import asyncio
 import os
 from datetime import datetime
 
+from dotenv import load_dotenv
+
+# .env의 환경변수를 로드한다(로컬 개발/시크릿용). 로컬 모듈 import보다 먼저 실행해
+# database/config 등이 os.getenv를 읽기 전에 값이 준비되도록 한다.
+load_dotenv()
+
 from fastapi import Depends, FastAPI, Header, HTTPException, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
