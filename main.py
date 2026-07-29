@@ -33,6 +33,7 @@ from schemas import (
     OrderRequest,
     OrderResponse,
     OrderSeatOut,
+    RankingConcert,
     ScheduleOut,
     SeatOut,
     SeatsResponse,
@@ -140,6 +141,61 @@ def login(body: LoginRequest, db: Session = Depends(get_db)) -> TokenResponse:
 
     token = create_access_token(user.id)
     return TokenResponse(token=token, user=UserOut(id=user.id, email=user.email))
+
+
+@app.get("/concerts/ranking", response_model=list[RankingConcert])
+def get_ranking_concerts(limit: int = 5, db: Session = Depends(get_db)) -> list[RankingConcert]:
+    """판매량 기준 인기 콘서트 상위 N개를 반환한다.
+
+    Args:
+        limit: 반환할 상위 개수(기본 5, 최대 20).
+        db: DB 세션.
+
+    Returns:
+        판매량 DESC, open_at DESC 정렬된 콘서트 리스트(sold_count, rank 포함).
+    """
+    from sqlalchemy import func
+
+    limit = min(max(1, limit), 20)
+    now = utcnow()
+    now_iso = iso(now)
+
+    results = (
+        db.query(
+            models.Concert,
+            func.count(models.Seat.id).label("sold_count")
+        )
+        .outerjoin(models.Schedule, models.Concert.id == models.Schedule.concert_id)
+        .outerjoin(models.Seat, models.Schedule.id == models.Seat.schedule_id)
+        .filter(models.Seat.status == "SOLD")
+        .group_by(models.Concert.id)
+        .having(func.count(models.Seat.id) >= 1)
+        .order_by(func.count(models.Seat.id).desc(), models.Concert.open_at.desc())
+        .limit(limit)
+        .all()
+    )
+
+    ranking = []
+    for rank, (concert, sold_count) in enumerate(results, start=1):
+        schedules = sorted(concert.schedules, key=lambda s: s.id)
+        ranking.append(
+            RankingConcert(
+                id=concert.id,
+                title=concert.title,
+                artist=concert.artist,
+                poster_url=concert.poster_url,
+                venue=concert.venue,
+                open_at=iso(concert.open_at),
+                server_now=now_iso,
+                status=concert_status(concert.open_at, now),
+                grades=[GradePriceOut(grade=g, price=p) for g, p in GRADES],
+                schedules=[ScheduleOut(id=s.id, date=s.date, time=s.time) for s in schedules],
+                sold_count=sold_count,
+                rank=rank,
+            )
+        )
+
+    return ranking
 
 
 @app.get("/concerts", response_model=list[ConcertListItem])
