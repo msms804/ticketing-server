@@ -33,6 +33,11 @@ class ConcertDetail(ConcertListItem):
     grades: list[GradePriceOut]
 
 
+class RankingConcert(ConcertDetail):
+    sold_count: int
+    rank: int
+
+
 class SeatOut(BaseModel):
     id: int
     label: str    # "A12"
