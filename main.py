@@ -11,7 +11,7 @@ load_dotenv()
 from fastapi import Depends, FastAPI, Header, HTTPException, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from auth import create_access_token, get_current_user, hash_password, verify_password
 from database import Base, SessionLocal, engine, get_db, iso, utcnow
@@ -144,7 +144,7 @@ def login(body: LoginRequest, db: Session = Depends(get_db)) -> TokenResponse:
 
 
 @app.get("/concerts/ranking", response_model=list[RankingConcert])
-def get_ranking_concerts(limit: int = 5, db: Session = Depends(get_db)) -> list[RankingConcert]:
+def get_ranking_concerts(limit: int = 10, db: Session = Depends(get_db)) -> list[RankingConcert]:
     """판매량 기준 인기 콘서트 상위 N개를 반환한다.
 
     Args:
@@ -170,6 +170,7 @@ def get_ranking_concerts(limit: int = 5, db: Session = Depends(get_db)) -> list[
         .filter(models.Seat.status == "SOLD")
         .group_by(models.Concert.id)
         .having(func.count(models.Seat.id) >= 1)
+        .options(joinedload(models.Concert.schedules))
         .order_by(func.count(models.Seat.id).desc(), models.Concert.open_at.desc())
         .limit(limit)
         .all()
