@@ -200,10 +200,12 @@ def get_ranking_concerts(limit: int = 10, db: Session = Depends(get_db)) -> list
 
 
 @app.get("/concerts", response_model=list[ConcertListItem])
-def list_concerts(db: Session = Depends(get_db)) -> list[ConcertListItem]:
-    """전체 콘서트 목록을 반환한다.
+def list_concerts(q: str | None = None, limit: int = 10, db: Session = Depends(get_db)) -> list[ConcertListItem]:
+    """콘서트 목록을 반환한다. 검색 필터링을 지원한다.
 
     Args:
+        q: 검색어(제목/아티스트). 있을 때만 limit 적용.
+        limit: 검색 결과 개수 제한. q가 있을 때만 사용. 기본값 10, 최대 50.
         db: 요청 스코프 DB 세션(의존성 주입).
 
     Returns:
@@ -211,7 +213,21 @@ def list_concerts(db: Session = Depends(get_db)) -> list[ConcertListItem]:
     """
     now = utcnow()
     now_iso = iso(now)
-    concerts = db.query(models.Concert).order_by(models.Concert.id).all()
+
+    query = db.query(models.Concert)
+    if q:
+        q_trimmed = q.strip()
+        query = query.filter(
+            (models.Concert.title.ilike(f"%{q_trimmed}%")) |
+            (models.Concert.artist.ilike(f"%{q_trimmed}%"))
+        )
+        query = query.order_by(models.Concert.title)
+        limit = min(limit, 50)
+        concerts = query.limit(limit).all()
+    else:
+        query = query.order_by(models.Concert.id)
+        concerts = query.all()
+
     return [
         ConcertListItem(
             id=c.id,
